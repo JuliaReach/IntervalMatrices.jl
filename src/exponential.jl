@@ -76,26 +76,100 @@ function exp_overapproximation(A::IntervalMatrix{T}, t, p) where {T}
     return S + E
 end
 
+# Upper bound on X * Y / k for nonnegative square matrices.
+function _upper_product(X, Y, k)
+    return sup.((interval.(X) * interval.(Y)) ./ k)
+end
+
+function _upper_product(X::Matrix{T}, Y::Matrix{T}, k) where {T<:Union{Float32,Float64}}
+    n = size(X, 2)
+    isone(n) && return fill(sup(interval(X[1]) * interval(Y[1]) / k), 1, 1)
+    factor = sup(one(T) / interval(T, k))
+    product = zeros(T, n, n)
+    @inbounds for j in 1:n, h in 1:n
+        y = Y[h, j]
+        iszero(y) && continue
+        @simd for i in 1:n
+            product[i, j] = fma(X[i, h], y, product[i, j])
+        end
+    end
+    @inbounds for j in 1:n, i in 1:n
+        x = product[i, j]
+        # The nonnegative partial sums can only increase. Each fused step is
+        # within one ulp of its result, hence within one ulp of the final sum.
+        # A rounded zero can be either structural or caused by underflow.
+        if !iszero(x) || any(h -> !iszero(X[i, h]) && !iszero(Y[h, j]), 1:n)
+            product[i, j] = nextfloat(nextfloat(x, n) * factor)
+        end
+    end
+    return product
+end
+
+_upper_sum(x, y) = sup(interval(x) + interval(y))
+
+function _upper_sum(x::T, y::T) where {T<:Union{Float32,Float64}}
+    s = x + y
+    # For a finite sum, subtracting the larger nonnegative addend is exact.
+    return s - max(x, y) < min(x, y) ? nextfloat(s) : s
+end
+
+_remainder_interval(::Type{T}, y) where {T} = interval(T, -y, y)
+
+function _remainder_interval(::Type{Rational{S}}, y) where {S<:Integer}
+    T = Rational{S}
+    if iszero(y) || !isfinite(y) || !isbitstype(S)
+        return interval(T, -y, y)
+    elseif y > typemax(S)
+        return interval(T, -Inf, Inf)
+    end
+    # Round upward on a dyadic grid whose numerator and denominator fit S.
+    # Converting a tiny positive float directly can round its radius to zero.
+    bits = ndigits(typemax(S); base=2) - 1
+    shift = max(0, bits - max(0, last(frexp(y))))
+    denominator = big(1) << shift
+    radius = ceil(BigInt, Rational{BigInt}(y) * denominator) // denominator
+    return interval(T, -radius, radius)
+end
+
 # Implementation of [AlthoffKS11; Prop. 1](@citet).
 function _exp_remainder(A::IntervalMatrix{T}, t, p; n=checksquare(A)) where {T}
-    C = max.(abs.(inf(A)), abs.(sup(A)))
-    # compute Q = I + Ct + (Ct)^2/2! + ... + (Ct)^p/p!
-    Q = Matrix(Diagonal(ones(T, n)))
-
-    tⁱ = 1
-    i! = 1
-    Cⁱ = copy(C)
-    for i in 1:p
-        i! *= i
-        tⁱ *= t
-        Q += Cⁱ * tⁱ / i!
-        Cⁱ *= C
-    end
-    M = exp(C * t)
     E = Matrix{Interval{T}}(undef, n, n)
-    @inbounds for i in eachindex(M)
-        y = M[i] - Q[i]
-        E[i] = (y >= zero(T)) ? interval(-y, y) : interval(y, -y)
+    iszero(n) && return IntervalMatrix(E)
+    bound_type = T <: Rational ? BigFloat : T
+    magnitude = max.(abs.(inf(A)), abs.(sup(A)))
+    B = sup.(interval.(bound_type, magnitude) .* abs(interval(t)))
+
+    # Sum the omitted, nonnegative Taylor terms directly. Subtracting the
+    # polynomial from exp(B) loses the remainder once it approaches roundoff.
+    term = B
+    k = max(p, 0) + 1
+    for i in 2:k
+        term = _upper_product(term, B, i)
+    end
+    tail = copy(term)
+    while true
+        if any(x -> !isfinite(x), tail)
+            fill!(E, interval(T, -Inf, Inf))
+            return IntervalMatrix(E)
+        end
+        k += 1
+        term = _upper_product(term, B, k)
+        all(iszero, term) && break
+
+        # If term + U * B / (k + 1) <= U, then U bounds the remaining
+        # series entrywise: each later term has an even larger divisor.
+        budget = map(x -> iszero(x) ? zero(x) : 4n * Base.eps(float(x)), tail)
+        if all(term .<= budget)
+            rest = _upper_sum.(term, _upper_product(budget, B, k + 1))
+            if all(rest .<= budget)
+                tail .= _upper_sum.(tail, rest)
+                break
+            end
+        end
+        tail .= _upper_sum.(tail, term)
+    end
+    for i in eachindex(E)
+        E[i] = _remainder_interval(T, tail[i])
     end
     return IntervalMatrix(E)
 end
@@ -243,6 +317,7 @@ end
 
 function _truncated_exponential_series(A::IntervalMatrix{T}, t, p::Integer;
                                        n=checksquare(A)) where {T}
+    step = interval(t)
     if p == 0
         # index i = 0 (identity matrix)
         return IntervalMatrix(interval(one(T)) * I, n)
@@ -251,7 +326,7 @@ function _truncated_exponential_series(A::IntervalMatrix{T}, t, p::Integer;
         S = A * t
     else
         # indices i = 1 and i = 2
-        S = quadratic_expansion(A, t, t^2 / 2)
+        S = quadratic_expansion(A, step, step^2 / 2)
     end
 
     # index i = 0, (identity matrix, added implicitly)
@@ -265,14 +340,24 @@ function _truncated_exponential_series(A::IntervalMatrix{T}, t, p::Integer;
 
     # indices i >= 3
     pow = IntervalMatrixPower(A)
-    increment!(pow)
-    fact_num = t^2
-    fact_denom = 2
+    coeff = step^2 / 2
+    term = increment!(pow) * coeff
     for i in 3:p
-        fact_num *= t
-        fact_denom *= i
-        Aⁱ = increment!(pow)
-        S += Aⁱ * (fact_num / fact_denom)
+        coeff = (coeff * step) / i
+        if !isnothing(pow)
+            Aⁱ = increment!(pow)
+            if isfinite(sup(abs(coeff))) && !iszero(inf(abs(coeff))) &&
+               all(x -> isfinite(inf(x)) && isfinite(sup(x)), Aⁱ)
+                term = Aⁱ * coeff
+                S += term
+                continue
+            end
+            # The product can be finite even when a power or its coefficient
+            # is outside the endpoint type's range. Keep their quotient together.
+            pow = nothing
+        end
+        term = term * (A * (step / i))
+        S += term
     end
 
     return S
