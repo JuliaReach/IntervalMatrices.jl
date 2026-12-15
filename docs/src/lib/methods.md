@@ -25,6 +25,8 @@ sample
 ∈
 ±
 ⊆
+isstrictsubset
+isinterior
 ∩
 ∪
 hull

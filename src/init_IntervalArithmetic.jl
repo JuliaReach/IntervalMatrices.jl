@@ -1,5 +1,5 @@
 @reexport using IntervalArithmetic
-import IntervalArithmetic: diam, hull, inf, mid, numtype, radius, sup
+import IntervalArithmetic: diam, hull, inf, isinterior, mid, numtype, radius, sup
 
 @static if VERSION >= v"1.9"
     vIA = pkgversion(IntervalArithmetic)
@@ -8,13 +8,20 @@ else
     vIA = PkgVersion.Version(IntervalArithmetic)
 end
 
+@static if vIA < v"0.22"
+    import IntervalArithmetic: ⊂ as isstrictsubset
+elseif :isstrictsubset in names(IntervalArithmetic)
+    import IntervalArithmetic: isstrictsubset
+end
+export isstrictsubset
+
 @static if vIA >= v"0.22"
     import Base: intersect
     import IntervalArithmetic: midradius
     export ±  # not exported by IntervalArithmetic anymore
 else  # vIA < v"0.22"
     # COV_EXCL_START
-    import IntervalArithmetic: ±
+    import IntervalArithmetic: isthinzero, ±
     export midradius
 
     issubset_interval(x::Interval, y::Interval) = issubset(x, y)
