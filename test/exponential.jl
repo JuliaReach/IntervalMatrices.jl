@@ -48,9 +48,40 @@ end
 @testset "Interval matrix exponential remainder" begin
     M = IntervalMatrix([interval(1.5, 2) interval(0); interval(0) interval(0.5, 1)])
     E = _exp_remainder(M, 1, 1)
-    e1 = exp(2) - 3
-    e2 = exp(1) - 2
-    @test E ⩵ IntervalMatrix([interval(-e1, e1) interval(0); interval(0) interval(-e2, e2)])
+    for (i, x) in enumerate((2, 1))
+        exact = exp(BigFloat(x)) - 1 - x
+        @test inf(E[i, i]) <= -exact <= exact <= sup(E[i, i])
+        @test sup(E[i, i]) ≈ Float64(exact)
+    end
+    @test E[1, 2] ⩵ E[2, 1] ⩵ interval(0)
+
+    M = IntervalMatrix([interval(-1.1, 0.9) interval(-4.1, -3.9);
+                        interval(3.9, 4.1) interval(-1.1, 0.9)])
+    r20, r25, r30 = [maximum(sup, _exp_remainder(M, 1.0, p)) for p in (20, 25, 30)]
+    @test 0 < r30 < r25 < r20 < 3e-5
+
+    A = IntervalMatrix(fill(interval(0.25f0), 1, 1))
+    radius = sup(_exp_remainder(A, typemin(Int8), 1)[1, 1])
+    @test isfinite(radius) && radius >= exp(BigFloat(32)) - 33
+
+    tiny = interval(nextfloat(0.0))
+    A = IntervalMatrix([interval(0.0) tiny; interval(0.0) tiny])
+    E = _exp_remainder(A, 1.0, 1)
+    @test sup(E[1, 2]) > 0
+    @test E[2, 1] ⩵ interval(0.0)
+
+    A = IntervalMatrix(fill(interval(Rational{Int}, 1 // 4), 1, 1))
+    E = _exp_remainder(A, 1, 20)
+    @test sup(E[1]) isa Rational{Int}
+    @test sup(E[1]) >= (big(1) // 4)^21 / factorial(big(21))
+
+    A = IntervalMatrix(fill(interval(4.0), 1, 1))
+    for t in (-1.0, 0.0, 1.0), p in (20, 21, 70), alg in (TaylorOverapproximation(p), Horner(p))
+        enclosure = exp(A, t; alg=alg)[1, 1]
+        exact = exp(BigFloat(4) * t)
+        @test isfinite(inf(enclosure)) && isfinite(sup(enclosure))
+        @test inf(enclosure) <= exact <= sup(enclosure)
+    end
 end
 
 @testset "Interval matrix correction terms" begin
