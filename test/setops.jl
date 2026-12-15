@@ -49,6 +49,39 @@ end
     @test m1 ⊆ m2 && !(m2 ⊆ m1)
 end
 
+@testset "Interval matrix strict inclusion and interior" begin
+    outer = IntervalMatrix([interval(1, 2) interval(3, 4)])
+    mixed = IntervalMatrix([interval(1.5, 1.9) interval(3, 4)])
+    touching = IntervalMatrix([interval(1, 1.5) interval(3.25, 3.75)])
+    inside = IntervalMatrix([interval(1.25, 1.75) interval(3.25, 3.75)])
+    outside = IntervalMatrix([interval(1.25, 1.75) interval(3, 5)])
+
+    @test isstrictsubset(mixed, outer) && !isinterior(mixed, outer)
+    @test isstrictsubset(touching, outer) && !isinterior(touching, outer)
+    @test isstrictsubset(inside, outer) && isinterior(inside, outer)
+    @test !isstrictsubset(outer, inside) && !isinterior(outer, inside)
+    @test !isstrictsubset(outer, outer) && !isinterior(outer, outer)
+    @test !isstrictsubset(outside, outer) && !isinterior(outside, outer)
+
+    complex_outer = IntervalMatrix(complex.(outer.mat, outer.mat))
+    complex_mixed = IntervalMatrix(complex.(inside.mat, outer.mat))
+    @test isstrictsubset(complex_mixed, complex_outer)
+    complex_inside = IntervalMatrix(complex.(inside.mat, inside.mat))
+    @test isinterior(complex_inside, complex_outer)
+
+    real_as_complex = IntervalMatrix(complex.(inside.mat, interval(0)))
+    @test isstrictsubset(real_as_complex, outer)
+    around_real = IntervalMatrix(complex.(outer.mat, interval(-1, 1)))
+    @test isstrictsubset(inside, around_real) && isinterior(inside, around_real)
+    @test !isstrictsubset(around_real, outer) && !isinterior(around_real, outer)
+
+    empty = IntervalMatrix{Float64}(undef, 0, 2)
+    @test !isstrictsubset(empty, empty) && isinterior(empty, empty)
+    different = IntervalMatrix(reshape(outer.mat, 2, 1))
+    @test_throws AssertionError isstrictsubset(outer, different)
+    @test_throws AssertionError isinterior(outer, different)
+end
+
 @testset "Interval matrix rand" begin
     m = IntervalMatrix([interval(-1.1, 0.9) interval(-4.1, -3.9);
                         interval(3.9, 4.1) interval(-1.1, 0.9)])

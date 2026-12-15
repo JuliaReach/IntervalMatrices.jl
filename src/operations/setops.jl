@@ -59,6 +59,50 @@ function ⊆(A::AbstractIntervalMatrix, B::AbstractIntervalMatrix)
     return true
 end
 
+function _all_interval_pairs(f, A, B)
+    @assert size(A) == size(B) "incompatible matrix sizes $(size(A)) and " *
+                               "$(size(B))"
+    return all(i -> _interval_pair(f, A[i], B[i]), eachindex(A, B))
+end
+
+_interval_pair(f, a, b) = f(a, b)
+
+@static if vIA < v"0.22"
+    # IntervalArithmetic 0.21 only provides the scalar predicates for real intervals.
+    function _interval_pair(f, a::Complex{<:Interval}, b::Complex{<:Interval})
+        return f(real(a), real(b)) && f(imag(a), imag(b))
+    end
+
+    function _interval_pair(f, a::Interval, b::Complex{<:Interval})
+        return f(a, real(b)) && f(zero(a), imag(b))
+    end
+
+    function _interval_pair(f, a::Complex{<:Interval}, b::Interval)
+        return isthinzero(imag(a)) && _interval_pair(f, a, complex(b))
+    end
+end
+
+"""
+    isstrictsubset(A::AbstractIntervalMatrix, B::AbstractIntervalMatrix)
+
+Return `true` if every entry of `A` is contained in the corresponding entry of
+`B` and at least one containment is strict. The matrices must have the same size.
+"""
+function isstrictsubset(A::AbstractIntervalMatrix, B::AbstractIntervalMatrix)
+    return _all_interval_pairs(issubset_interval, A, B) &&
+           !_all_interval_pairs(issubset_interval, B, A)
+end
+
+"""
+    isinterior(A::AbstractIntervalMatrix, B::AbstractIntervalMatrix)
+
+Return `true` if each entry of `A` is in the interior of the corresponding entry
+of `B`. The matrices must have the same size.
+"""
+function isinterior(A::AbstractIntervalMatrix, B::AbstractIntervalMatrix)
+    return _all_interval_pairs(isinterior, A, B)
+end
+
 """
     ∩(A::IntervalMatrix, B::IntervalMatrix)
 
